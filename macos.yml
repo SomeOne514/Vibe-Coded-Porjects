@@ -1,0 +1,123 @@
+name: Build rNotes macOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - "rust/**"
+      - "macos/**"
+      - "android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png"
+      - "linux/icons/**"
+      - ".github/workflows/macos.yml"
+  pull_request:
+    paths:
+      - "rust/**"
+      - "macos/**"
+      - "android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png"
+      - "linux/icons/**"
+      - ".github/workflows/macos.yml"
+
+jobs:
+  build-macos:
+    name: Build & Package rNotes.app (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Homebrew dependencies
+        run: |
+          brew install \
+            pkg-config \
+            gtk4 \
+            poppler \
+            gstreamer \
+            gst-plugins-base \
+            gst-plugins-good \
+            gst-plugins-bad \
+            gst-libav \
+            cairo \
+            pango \
+            dylibbundler
+
+      - name: Configure pkg-config environment
+        run: |
+          BREW_PREFIX="$(brew --prefix)"
+          echo "PKG_CONFIG_PATH=${BREW_PREFIX}/lib/pkgconfig:${BREW_PREFIX}/share/pkgconfig" >> "$GITHUB_ENV"
+          echo "${BREW_PREFIX}/bin" >> "$GITHUB_PATH"
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/target
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-cargo-
+
+      - name: Validate macOS bundle metadata and icon
+        run: |
+          plutil -lint macos/Info.plist macos/entitlements.plist macos/com.rnotes.reminders.plist
+          test -s macos/rNotes.icns
+          chmod +x macos/build_macos_app.sh macos/create_dmg.sh macos/generate_icns.py
+
+      - name: Run Rust unit tests
+        run: |
+          cargo test --manifest-path rust/Cargo.toml -p rnotes-core
+          cargo test --manifest-path rust/Cargo.toml -p rnotes-linux
+
+      - name: Build and sign rNotes.app
+        run: |
+          ./macos/build_macos_app.sh --bundle-libs
+
+      - name: Package rNotes.app (.zip) and installer (.dmg)
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent \
+            macos/dist/rNotes.app \
+            macos/dist/rNotes-0.61-macOS-app.zip
+          ./macos/create_dmg.sh \
+            macos/dist/rNotes.app \
+            macos/dist/rNotes-0.61-macOS.dmg
+          ls -lh macos/dist/
+
+      - name: Write build summary
+        run: |
+          {
+            echo "### rNotes V0.61 macOS Build"
+            echo "- Architecture: \`$(uname -m)\`"
+            echo "- \`rNotes-0.61-macOS.dmg\`: drag-and-drop installer"
+            echo "- \`rNotes-0.61-macOS-app.zip\`: preserves app bundle permissions, symlinks, and ad-hoc signature"
+            echo ""
+            echo "If macOS Gatekeeper blocks the ad-hoc signed download, run:"
+            echo "\`\`\`bash"
+            echo "xattr -dr com.apple.quarantine /Applications/rNotes.app"
+            echo "\`\`\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload rNotes.dmg artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rNotes-0.61-macOS-dmg
+          path: macos/dist/rNotes-0.61-macOS.dmg
+          if-no-files-found: error
+
+      - name: Upload rNotes.app zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rNotes-0.61-macOS-app-zip
+          path: macos/dist/rNotes-0.61-macOS-app.zip
+          if-no-files-found: error
